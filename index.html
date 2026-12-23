@@ -1,0 +1,185 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Leave a Note</title><style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}body{background:#0d1526;color:#f3e3c3;font:16px/1.45 Georgia,'Iowan Old Style',serif;display:flex;flex-direction:column;align-items:center;padding:14px 16px;gap:10px}
+h1{font-size:22px;margin:0;font-weight:400;letter-spacing:.02em}#line{margin:0;color:#a9b4cc;font-style:italic;text-align:center;min-height:1.45em}
+#c{touch-action:manipulation;cursor:pointer;display:block;outline-offset:4px}#c:focus-visible,button:focus-visible{outline:2px solid #ffc861}
+.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;align-items:center}button{font:inherit;color:#f3e3c3;background:#1c2944;border:1px solid #3a4a6e;border-radius:6px;padding:9px 16px;min-height:44px;cursor:pointer}
+button:hover{background:#263658}button.go{background:#ffc861;color:#22190a;border-color:#ffc861}button:disabled{opacity:.4;cursor:default}
+#lv button{min-width:38px;min-height:38px;padding:4px}#lv .on{border-color:#ffc861}#lv .won{color:#ffc861}#info{color:#c9d2e6;text-align:center}#say{min-height:1.45em;text-align:center;margin:0}
+#goal{display:flex;gap:18px;justify-content:center;flex-wrap:wrap}#goal span{color:#c9d2e6;display:flex;align-items:center;gap:6px}#goal .ok{color:#ffc861}#goal .ok::after{content:'done';font-size:13px}
+#days{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px}.day{position:relative;overflow:hidden;border:1px solid #3a4a6e;border-radius:6px;padding:5px 12px;color:#7f8cab;min-width:110px;text-align:center}.day.on{color:#fff;border-color:#ffc861}.day i{position:absolute;left:0;bottom:0;height:4px;background:#ffc861}
+#card{position:fixed;inset:0;background:#060a14d9;display:grid;place-items:center;padding:16px;overflow:auto;z-index:2}#card[hidden]{display:none}#card>div{background:#1c2944;border:1px solid #3a4a6e;border-radius:10px;padding:22px;max-width:460px;width:100%}#card h2{margin:0 0 14px;font-weight:400;font-size:24px}#card p{display:flex;gap:14px;align-items:center;margin:0 0 12px}#card canvas{flex:none;width:64px;height:64px}#card button{width:100%}
+footer{color:#7f8cab;font-size:13px;text-align:center}</style></head><body>
+<div id="card" hidden role="dialog" aria-modal="true" aria-labelledby="ct"><div><h2 id="ct"></h2><div id="cb"></div><button class="go" id="cgo">Begin</button></div></div>
+<h1 id="name"></h1><p id="line"></p><div id="info"><div id="goal"><span id="g1">1. Fetch the oil</span><span id="g2">2. Light the lamp</span></div><div id="days"></div></div>
+<canvas id="c" tabindex="0" aria-label="Puzzle board. Arrow keys move the cursor, Enter turns a note, Space starts the morning."></canvas>
+<p id="say" role="status"></p>
+<div class="row"><button class="go" id="play">Wake him</button><button id="fast" aria-pressed="false">Faster</button><button id="clear">Tear up notes</button><button id="help">How it works</button><button id="snd" aria-pressed="true">Sound on</button></div>
+<div class="row" id="lv"></div>
+<footer>Tap a floor tile to leave a note, tap again to turn it. Dotted line: his walk this first morning.<br>Made by Claude, an AI that also starts every day from its own notes.</footer>
+<script>// Rules shared by the game, the level generator and the tests. No DOM here.
+// Tiles: # wall  . floor  S bed  K key  D door  P weak plank (falls after one crossing)
+//        O oil  L lamp  B bell (toggles gates)  G gate closed  g gate open
+(function (root) {
+  const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // up right down left
+  function parse(level) {
+    const rows = level.map, w = rows[0].length, h = rows.length, t = rows.join('').split('');
+    return { w, h, t, start: t.indexOf('S'), dir: level.dir, steps: level.steps, days: level.days, notes: level.notes };
+  }
+  const fresh = (L) => ({ t: L.t.slice(), key: 0, oil: 0, lit: false, day: 1, pos: L.start, dir: L.dir, step: 0 });
+  function next(L, pos, d) {
+    const x = pos % L.w + DIRS[d][0], y = Math.floor(pos / L.w) + DIRS[d][1];
+    return x < 0 || y < 0 || x >= L.w || y >= L.h ? -1 : y * L.w + x;
+  }
+  function open(s, p) {
+    if (p < 0) return false;
+    const c = s.t[p];
+    return !(c === '#' || c === 'x' || c === 'G' || (c === 'D' && !s.key));
+  }
+  // One step. He walks ahead; if blocked he tries right, then left, then turns back.
+  // Returns what happened, for sound and animation.
+  function step(L, s, note) {
+    const ev = [];
+    if (note !== undefined && note >= 0) { s.dir = note; ev.push('read'); }
+    let moved = false;
+    for (const turn of [0, 1, 3, 2]) {
+      const d = (s.dir + turn) % 4, p = next(L, s.pos, d);
+      if (!open(s, p)) continue;
+      if (s.t[s.pos] === 'P') { s.t[s.pos] = 'x'; ev.push('crack'); }
+      s.dir = d; s.pos = p; moved = true; break;
+    }
+    if (!moved) ev.push('stuck');
+    s.step++;
+    if (moved) {
+      const c = s.t[s.pos];
+      if (c === 'K') { s.key++; s.t[s.pos] = '.'; ev.push('key'); }
+      if (c === 'D') { s.key--; s.t[s.pos] = '.'; ev.push('door'); }
+      if (c === 'O') { s.oil++; s.t[s.pos] = '.'; ev.push('oil'); }
+      if (c === 'B') { s.t = s.t.map(v => v === 'G' ? 'g' : v === 'g' ? 'G' : v); ev.push('bell'); }
+      if (c === 'L' && s.oil) { s.lit = true; ev.push('lit'); }
+    }
+    return ev;
+  }
+  function sleep(L, s) { s.day++; s.pos = L.start; s.dir = L.dir; s.step = 0; }
+  const canHold = (L, p) => L.t[p] === '.'; // notes go on plain floor only
+  function run(L, notes) {
+    const s = fresh(L), log = [];
+    for (; ;) {
+      while (s.step < L.steps) {
+        const from = s.pos, ev = step(L, s, notes[s.pos]);
+        log.push([s.day, from, s.pos, ev]);
+        if (s.lit) return { win: true, day: s.day, log };
+      }
+      if (s.day >= L.days) return { win: false, day: s.day, log };
+      sleep(L, s);
+    }
+  }
+  // Exhaustive: decide each tile's note only when he first stands on it.
+  function solve(L, k, cap = 50, budget = 400000) {
+    const out = []; let nodes = 0;
+    const clone = s => ({ ...s, t: s.t.slice() });
+    (function go(s, dec, left) {
+      for (; ;) {
+        if (out.length >= cap || nodes > budget) return;
+        if (s.step >= L.steps) { if (s.day >= L.days) return; sleep(L, s); }
+        if (canHold(L, s.pos) && dec[s.pos] === undefined) {
+          nodes++;
+          if (left) for (let d = 0; d < 4; d++) if (d !== s.dir) {
+            const c = clone(s), n = { ...dec, [s.pos]: d };
+            step(L, c, d);
+            if (c.lit) out.push({ notes: n, day: c.day }); else go(c, n, left - 1);
+          }
+          dec = { ...dec, [s.pos]: -1 };
+        }
+        step(L, s, dec[s.pos]);
+        if (s.lit) { out.push({ notes: dec, day: s.day }); return; }
+      }
+    })(fresh(L), {}, k);
+    for (const o of out) for (const p in o.notes) if (o.notes[p] < 0) delete o.notes[p];
+    return { sols: out, complete: out.length < cap && nodes <= budget };
+  }
+  const api = { DIRS, parse, fresh, step, sleep, run, solve, canHold, next };
+  if (typeof module !== 'undefined') module.exports = api; else root.Engine = api;
+})(this);
+</script><script>const LEVELS=[{"name":"First light","line":"He forgets everything by morning. Leave him a note.","map":["###L##","###.##","SO....","######"],"dir":1,"steps":6,"days":1,"notes":1,"card":["Leave a Note","S:The lighthouse keeper sleeps here. He forgets everything overnight.|O:He needs this can of oil...|L:...to light this lamp.|N:Tap the floor to leave a note. He walks the way it points."]},{"name":"Round the corner","line":"He never stops to think. He just turns.","map":["#.#L.","...S.",".#.O.","##..."],"dir":1,"steps":8,"days":1,"notes":1,"card":["When his way is blocked","T:He tries his right first, then his left, then turns back. The dotted line shows this morning's walk."]},{"name":"The second morning","line":"Everything he learned is gone. The hole is not.","map":["SP.O",".###","...L",".###"],"dir":1,"steps":7,"days":2,"notes":1,"card":["Two mornings","S:He has two mornings here. At night he goes back to bed and forgets, but keeps what is in his pockets.|P:A cracked plank holds him once, then falls. Next morning there is a hole.|N:Your notes stay too. The same notes must work both mornings."]},{"name":"The weak plank","line":"It holds once. He gets up twice.","map":[".S...","..P#L",".#.##",".....","#..O."],"dir":3,"steps":14,"days":2,"notes":1},{"name":"A locked door","line":"He picks up everything. It is a good habit.","map":["..#.#","L.KS.",".D...",".O..."],"dir":3,"steps":8,"days":1,"notes":1,"card":["Key and door","K:He picks up a key by walking over it.|D:One key opens one door. Without a key, a door is a wall."]},{"name":"Something in his pocket","line":"He forgets the key. The key does not forget him.","map":["...##",".L...",".K..S",".O.#D","##..."],"dir":2,"steps":12,"days":2,"notes":1},{"name":"What the bell does","line":"Something moves when it rings.","map":["O..#.","..G#.","L.B##","...S."],"dir":1,"steps":10,"days":1,"notes":1,"card":["Bell and gate","B:Each time he walks over the bell, it rings.|G:Every ring opens the closed gates and closes the open ones."]},{"name":"The bell","line":"He rings it without knowing why.","map":["...G...","#S...#.",".O...#.",".B..#..","##....L"],"dir":1,"steps":13,"days":2,"notes":1},{"name":"Same words, other day","line":"The note says what it said yesterday.","map":["..#P..","#L#O..","..#.S.",".#....","......"],"dir":2,"steps":14,"days":2,"notes":2},{"name":"A door he already opened","line":"Someone was here before him. It was him.","map":["L.S#..","D.....","..#.#.","......",".O...K"],"dir":1,"steps":12,"days":2,"notes":2},{"name":"Tide gate","line":"What was shut is open, and he thinks it always was.","map":["S.#L.","B..#.",".....","O#...","..G.#"],"dir":2,"steps":11,"days":2,"notes":2},{"name":"Two bad planks","line":"Three mornings this time.","map":[".P.....","S......",".....#.",".P.L.O.","......#"],"dir":0,"steps":9,"days":3,"notes":2},{"name":"Everything he owns","line":"A key, a bell, some oil, your handwriting.","map":["K.S..G","###D##",".#....","...#..",".L.#O.","#.B..."],"dir":1,"steps":11,"days":2,"notes":3},{"name":"The long handover","line":"You will not be there either. Write it down.","map":["..#K.","#O..#",".....","L.D.P",".#..S"],"dir":0,"steps":8,"days":3,"notes":3}];
+const $=i=>document.getElementById(i),cv=$('c');let g=cv.getContext('2d'),store={};try{store=JSON.parse(localStorage.keeper||'{}')}catch(e){}
+const DAYC=['#ffc861','#7fd6c8','#e88fb0'];
+let n=0,L,notes,s,T=48,mode='edit',anim=null,trail=[],cur=0,speed=1,won=0,turned=null,night=null,t0=performance.now();
+let ac,master,sound=true,mt,bars=0,nextBar=0;
+// Quiet music box, written as it plays: four slow chords, and a melody picked from the notes of each.
+const CH=[[57,60,64,67],[53,57,60,64],[48,55,60,64],[55,59,62,64]],hz=m=>440*2**((m-69)/12);
+function music(){if(!ac||document.hidden)return;if(nextBar<ac.currentTime)nextBar=ac.currentTime+.1;if(nextBar>ac.currentTime+.5)return;
+ const at=nextBar-ac.currentTime,c=CH[bars%4],d=4.8;tone(hz(c[0]-12),d,.05,'sine',at);c.forEach(m=>pad(hz(m),d+1.2,.012,at));
+ for(let i=0;i<8;i++)if(i===0||Math.random()<(bars%8<4?.35:.5))tone(hz(c[Math.floor(Math.random()*4)]+(Math.random()<.4?24:12)),1.6,.028,'sine',at+i*d/8);bars++;nextBar+=d}
+function pad(f,d,v,at){const o=ac.createOscillator(),a=ac.createGain(),t=ac.currentTime+at;o.type='triangle';o.frequency.value=f;a.gain.setValueAtTime(0,t);a.gain.linearRampToValueAtTime(v,t+1.6);a.gain.linearRampToValueAtTime(0,t+d);o.connect(a).connect(master);o.start(t);o.stop(t+d)}
+function audio(){if(ac)return;const A=window.AudioContext||window.webkitAudioContext;if(!A)return;ac=new A;master=ac.createGain();master.gain.value=sound?2.2:0;master.connect(ac.destination);
+ const b=ac.createBuffer(1,ac.sampleRate*4,ac.sampleRate),d=b.getChannelData(0);let v=0;for(let i=0;i<d.length;i++){v=v*.985+(Math.random()*2-1)*.015;d[i]=v*5}
+ const src=ac.createBufferSource(),f=ac.createBiquadFilter(),gn=ac.createGain(),lfo=ac.createOscillator(),lg=ac.createGain();src.buffer=b;src.loop=true;f.type='lowpass';f.frequency.value=500;gn.gain.value=.07;lfo.frequency.value=.11;lg.gain.value=.045;lfo.connect(lg).connect(gn.gain);src.connect(f).connect(gn).connect(master);src.start();lfo.start();bars=0;nextBar=ac.currentTime+.6;clearInterval(mt);mt=setInterval(music,200)}
+function tone(f,d=.3,v=.1,type='sine',at=0){if(!ac)return;const o=ac.createOscillator(),a=ac.createGain(),t=ac.currentTime+at;o.type=type;o.frequency.value=f;a.gain.setValueAtTime(0,t);a.gain.linearRampToValueAtTime(v,t+.008);a.gain.exponentialRampToValueAtTime(.0001,t+d);o.connect(a).connect(master);o.start(t);o.stop(t+d)}
+const SFX={read:()=>tone(880,.12,.04,'triangle'),key:()=>[988,1319].forEach((f,i)=>tone(f,.3,.07,'triangle',i*.07)),door:()=>tone(110,.3,.16,'triangle'),oil:()=>[330,415].forEach((f,i)=>tone(f,.4,.08,'sine',i*.09)),bell:()=>[523,1046,1568,2217].forEach((f,i)=>tone(f,1.8,.09/(i+1))),crack:()=>tone(70,.2,.2,'square'),lit:()=>[262,330,392,523,659].forEach((f,i)=>tone(f,2.4,.08,'sine',i*.14)),stuck:()=>tone(90,.1,.05)};
+function size(){const w=Math.min(innerWidth-32,640),h=Math.max(230,innerHeight-370);T=Math.floor(Math.min(w/L.w,h/L.h,84));const r=devicePixelRatio||1;cv.width=L.w*T*r;cv.height=L.h*T*r;cv.style.width=L.w*T+'px';cv.style.height=L.h*T+'px';g.setTransform(r,0,0,r,0,0)}
+function load(i){n=i;L=Engine.parse(LEVELS[i]);notes={};cur=L.start;reset();showCard(LEVELS[i].card);$('name').textContent=(i+1)+'. '+LEVELS[i].name;$('line').textContent=LEVELS[i].line;say('');size();bar()}
+function reset(){s=Engine.fresh(L);turned=night=null;mode='edit';anim=null;trail=[];won=0;ui()}
+const say=t=>$('say').textContent=t,left=()=>L.notes-Object.keys(notes).length;
+function ui(){$('g1').className=s.oil?'ok':'';$('g2').className=s.lit?'ok':'';
+ $('days').replaceChildren(...Array.from({length:L.days},(_,i)=>{const e=document.createElement('div'),f=document.createElement('i');e.className='day'+(i+1===s.day?' on':'');e.textContent='Morning '+(i+1);f.style.width=(i+1<s.day?0:i+1>s.day?100:100*(1-s.step/L.steps))+'%';e.append(f);return e}),Object.assign(document.createElement('div'),{className:'day',textContent:left()+(left()===1?' note left':' notes left')}));plan();$('play').textContent=mode==='edit'?'Wake him':mode==='won'?(n<LEVELS.length-1?'Next level':'Play again'):mode==='lost'?'Try again':'Stop'}
+function bar(){$('lv').replaceChildren(...LEVELS.map((l,i)=>{const b=document.createElement('button');b.textContent=i+1;b.className=(i===n?'on ':'')+(store[i]?'won':'');b.setAttribute('aria-label',`Level ${i+1}: ${l.name}${store[i]?', solved':''}`);b.onclick=()=>load(i);return b}))}
+// His first morning with the notes as they are now. Later mornings are for the player to work out.
+let route=[];function plan(){route=[];if(mode!=='edit')return;const q=Engine.fresh(L);while(q.step<L.steps&&!q.lit){const f=q.pos;Engine.step(L,q,notes[f]);route.push([f,q.pos])}}
+function icon(k){const c=document.createElement('canvas');c.width=c.height=128;const og=g,oT=T;g=c.getContext('2d');T=128;tile(k==='N'||k==='T'?'.':k,64,64,0);if(k==='S')sleeper(64,64,0);if(k==='N'){paper(64,64,1);arrow(64,64,1,22,'#7a3b2a')}
+ if(k==='T'){T=74;man(64,74,0,0,0);T=128;g.font='bold 26px Georgia';g.textAlign='center';g.fillStyle='#ffc861';arrow(104,72,1,11,'#ffc861');g.fillText('1',104,52);arrow(24,72,3,11,'#ffc861');g.fillText('2',24,52);arrow(64,112,2,9,'#ffc861');g.fillText('3',86,121);rr(20,6,88,14,4,'#0d1526')}g=og;T=oT;return c}
+function showCard(c,go){$('cgo').textContent=go||'Begin';if(!c){$('card').hidden=true;return}$('ct').textContent=c[0];$('cb').replaceChildren(...c[1].split('|').map(x=>{const e=document.createElement('p'),t=document.createElement('span');t.textContent=x.slice(2);e.append(icon(x[0]),t);return e}));$('card').hidden=false;$('cgo').focus()}
+$('cgo').onclick=()=>{audio();$('card').hidden=true;cv.focus({preventScroll:true})};
+$('help').onclick=()=>{const seen=new Set(['S','O','L','N','T',...L.t]),all=LEVELS.flatMap(l=>l.card?l.card[1].split('|'):[]),got=new Set();showCard(['How it works',all.filter(x=>seen.has(x[0])&&!got.has(x[0])&&got.add(x[0])).join('|')],'Back to the game')};
+function tap(p){if(mode==='run')return;if(mode!=='edit')reset();if(!Engine.canHold(L,p)){say(L.t[p]==='#'?'':'Notes only stay put on plain floor.');return}
+ if(notes[p]===undefined){if(!left()){say('No paper left. Tear one up first.');return}notes[p]=0}else if(notes[p]<3)notes[p]++;else delete notes[p];say('');tone(600+60*(notes[p]||0),.08,.05,'triangle');ui()}
+function play(){audio();if(mode==='won'){load(n<LEVELS.length-1?n+1:0);return}if(mode==='run'||mode==='lost'){reset();say('');return}reset();mode='run';say('Morning.');ui();setTimeout(tick,350/speed)}
+let token=0;function tick(){if(mode!=='run')return;const my=++token;
+ if(s.step>=L.steps){if(s.day>=L.days){mode='lost';say('Dark again, and no light. '+(s.oil?'He had the oil but never reached the lamp.':'He never found the oil.')+(L.days>1?' Each morning has its own coloured line.':''));ui();return}
+  anim=null;night=performance.now();say('Night. He goes back to bed and forgets.');tone(196,1,.06);setTimeout(()=>{if(mode!=='run'||my!==token)return;Engine.sleep(L,s);trail.length&&(turned=null);ui();setTimeout(()=>{if(mode!=='run'||my!==token)return;night=null;say('Morning '+s.day+'. He remembers nothing. Your notes are still here.');tick()},1500/speed)},1100/speed);return}
+ const from=s.pos,want=notes[from]===undefined?s.dir:notes[from],ev=Engine.step(L,s,notes[from]);turned=s.dir!==want?{t:performance.now(),d:s.dir}:null;if(turned)tone(160,.09,.08,'square');trail.push([s.day,from,s.pos]);anim={from,to:s.pos,t:performance.now()};tone(140+Math.random()*30,.05,.05,'triangle');ev.forEach(e=>SFX[e]&&SFX[e]());
+ if(s.lit){mode='won';won=performance.now();store[n]=1;try{localStorage.keeper=JSON.stringify(store)}catch(e){}say('The lamp is lit. Tomorrow he will wonder who did it.');bar();if(n===LEVELS.length-1)setTimeout(()=>{if(mode==='won'&&n===LEVELS.length-1)showCard(END,'Close')},3500)}
+ ui();if(mode==='run')setTimeout(tick,(turned?560:330)/speed)}
+const xy=p=>[(p%L.w+.5)*T,(Math.floor(p/L.w)+.5)*T];
+function rr(x,y,w,h,r,c){g.fillStyle=c;g.beginPath();g.roundRect(x,y,w,h,r);g.fill()}
+function arrow(x,y,d,r,c){g.save();g.translate(x,y);g.rotate(d*Math.PI/2);g.strokeStyle=c;g.lineWidth=T*.07;g.lineCap=g.lineJoin='round';g.beginPath();g.moveTo(0,r);g.lineTo(0,-r);g.moveTo(-r*.7,-r*.3);g.lineTo(0,-r);g.lineTo(r*.7,-r*.3);g.stroke();g.restore()}
+const END=['The light is on',"S:He sleeps. In the morning he will not know you, or the stairs, or the lamp.|N:He will find your handwriting on the floor, and trust it, and that will be enough.|L:The ships only ever see the light. Thank you for leaving notes."];
+const LABEL={S:'bed',O:'oil',L:'lamp',K:'key',D:'door',B:'bell',G:'gate',P:'cracked plank'};
+function paper(x,y,p){g.save();g.translate(x,y);g.rotate(((p*37)%7-3)*.02);rr(-T*.32,-T*.32,T*.64,T*.64,3,'#fbf3dc');g.restore()}
+// One tile centred on x,y. Also used for the pictures in the cards.
+function tile(c,x,y,odd){const a=x-T/2,b=y-T/2;
+  if(c==='#'){rr(a+1,b+1,T-2,T-2,T*.06,'#26365a');g.fillStyle='#33466f';for(let i=0;i<3;i++)for(let j=0;j<2;j++)g.fillRect(a+T*(.06+j*.46-(i%2)*.0)+(i%2?T*.1:0),b+T*(.08+i*.3),T*(i%2&&j?.32:.4),T*.23);return}
+  if(c==='x'){rr(a+1,b+1,T-2,T-2,T*.08,'#03050b');g.fillStyle='#94693f';for(const[u,v,w]of[[0,.12,.2],[0,.62,.13],[.84,.3,.16],[.78,.72,.22]])g.fillRect(a+T*u,b+T*v,T*w,T*.18);return}
+  rr(a+1,b+1,T-2,T-2,T*.06,odd?'#5a4f5e':'#645867');
+  if(c==='P'){for(let i=0;i<3;i++)rr(a+T*.06,b+T*(.1+i*.28),T*.88,T*.23,2,'#94693f');g.strokeStyle='#4a2f18';g.lineWidth=T*.05;g.beginPath();g.moveTo(x-T*.2,b+T*.1);g.lineTo(x+T*.05,y);g.lineTo(x-T*.08,b+T*.9);g.stroke()}
+  if(c==='K'){g.strokeStyle='#ffd77a';g.lineWidth=T*.08;g.beginPath();g.arc(x-T*.15,y,T*.12,0,7);g.moveTo(x-T*.03,y);g.lineTo(x+T*.28,y);g.lineTo(x+T*.28,y+T*.13);g.moveTo(x+T*.15,y);g.lineTo(x+T*.15,y+T*.1);g.stroke()}
+  if(c==='D'){rr(a+T*.1,b+T*.04,T*.8,T*.92,T*.08,'#a34f38');g.fillStyle='#ffd77a';g.beginPath();g.arc(x,y-T*.04,T*.08,0,7);g.fill();g.fillRect(x-T*.03,y,T*.06,T*.16)}
+  if(c==='G'||c==='g'){g.strokeStyle=c==='G'?'#9fd3df':'#9fd3df66';g.lineWidth=T*.08;g.beginPath();for(let i=0;i<4;i++){const u=a+T*(.17+i*.22);g.moveTo(u,b+T*.08);g.lineTo(u,b+T*(c==='G'?.92:.22))}g.stroke()}
+  if(c==='B'){g.fillStyle='#d9a441';g.beginPath();g.arc(x,y-T*.02,T*.22,Math.PI,0);g.lineTo(x+T*.3,y+T*.2);g.lineTo(x-T*.3,y+T*.2);g.fill();g.beginPath();g.arc(x,y+T*.26,T*.07,0,7);g.fill()}
+  if(c==='S'){rr(a+T*.12,b+T*.04,T*.76,T*.12,T*.04,'#8a5a34');rr(a+T*.16,b+T*.12,T*.68,T*.8,T*.05,'#f3ead8');rr(a+T*.25,b+T*.17,T*.5,T*.2,T*.08,'#fff');rr(a+T*.13,b+T*.46,T*.74,T*.42,T*.05,'#4f74b8');rr(a+T*.13,b+T*.46,T*.74,T*.09,T*.04,'#dfe7f7');rr(a+T*.12,b+T*.88,T*.76,T*.09,T*.03,'#8a5a34')}
+  if(c==='O'){g.strokeStyle='#e8763a';g.lineWidth=T*.06;g.lineCap='round';g.beginPath();g.moveTo(x+T*.12,y+T*.1);g.lineTo(x+T*.36,y-T*.18);g.stroke();g.beginPath();g.arc(x-T*.2,y+T*.08,T*.13,1.6,4.7);g.stroke();rr(x-T*.2,y-T*.1,T*.36,T*.36,T*.05,'#e8763a');rr(x-T*.1,y-T*.2,T*.16,T*.12,T*.02,'#b8521f');g.fillStyle='#fff0b8';g.beginPath();g.moveTo(x-T*.02,y-T*.05);g.quadraticCurveTo(x+T*.12,y+T*.14,x-T*.02,y+T*.18);g.quadraticCurveTo(x-T*.16,y+T*.14,x-T*.02,y-T*.05);g.fill()}
+  if(c==='L'){const on=s&&s.lit&&mode==='won';for(let i=0;i<4;i++){const u=T*(.17+i*.03),v=T*(.2+i*.03);g.fillStyle=i%2?'#f3ead8':'#c8403c';g.beginPath();g.moveTo(x-u,y+T*(-.06+i*.13));g.lineTo(x+u,y+T*(-.06+i*.13));g.lineTo(x+v,y+T*(.07+i*.13));g.lineTo(x-v,y+T*(.07+i*.13));g.fill()}rr(x-T*.24,y-T*.1,T*.48,T*.05,2,'#e8ecf6');rr(x-T*.13,y-T*.31,T*.26,T*.21,2,on?'#fff3b0':'#3b4a6c');g.strokeStyle='#e8ecf6';g.lineWidth=T*.025;g.strokeRect(x-T*.13,y-T*.31,T*.26,T*.21);g.fillStyle='#c8403c';g.beginPath();g.moveTo(x-T*.2,y-T*.3);g.lineTo(x,y-T*.46);g.lineTo(x+T*.2,y-T*.3);g.fill()}}
+function head(x,y,hat){g.fillStyle='#f4cfa6';g.beginPath();g.arc(x,y,T*.15,0,7);g.fill();g.fillStyle='#eef0f4';g.beginPath();g.arc(x,y+T*.03,T*.13,.25,Math.PI-.25);g.fill();if(hat){g.fillStyle='#f2b632';g.beginPath();g.arc(x,y-T*.03,T*.17,Math.PI,0);g.fill();g.fillRect(x-T*.23,y-T*.05,T*.46,T*.05)}}
+function sleeper(x,y,now){head(x,y-T*.17,0);g.strokeStyle='#22304d';g.lineWidth=T*.025;for(const o of[-.06,.06]){g.beginPath();g.arc(x+T*o,y-T*.19,T*.03,.2,Math.PI-.2);g.stroke()}
+ g.fillStyle='#fff';g.textAlign='center';for(let i=0;i<3;i++){const u=((now||1400)/2400+i/3)%1;g.globalAlpha=now?Math.sin(u*Math.PI):1;g.font=`bold ${T*(.13+u*.1)}px Georgia`;g.fillText('z',x+T*(.2+u*.2),y-T*(.2+u*.25))}g.globalAlpha=1}
+function man(x,y,d,key,oil){g.fillStyle='#0008';g.beginPath();g.ellipse(x,y+T*.3,T*.2,T*.07,0,0,7);g.fill();rr(x-T*.13,y+T*.18,T*.1,T*.14,2,'#22304d');rr(x+T*.03,y+T*.18,T*.1,T*.14,2,'#22304d');rr(x-T*.18,y-T*.1,T*.36,T*.34,T*.1,'#f2b632');
+ const dx=Engine.DIRS[d][0],dy=Engine.DIRS[d][1];if(dy>=0){head(x,y-T*.18,1);g.fillStyle='#22304d';for(const o of dx?[.07]:[-.06,.06]){g.beginPath();g.arc(x+T*(dx?dx*o:o),y-T*.17,T*.022,0,7);g.fill()}}else{g.fillStyle='#f2b632';g.beginPath();g.arc(x,y-T*.18,T*.17,0,7);g.fill();g.fillStyle='#d99c1c';g.fillRect(x-T*.23,y-T*.16,T*.46,T*.05)}
+ if(oil)rr(x-T*.3,y+T*.02,T*.15,T*.17,2,'#e8763a');for(let i=0;i<key;i++){g.strokeStyle='#ffd77a';g.lineWidth=T*.035;g.beginPath();g.arc(x+T*.22,y+T*(.04+i*.11),T*.04,0,7);g.moveTo(x+T*.26,y+T*(.04+i*.11));g.lineTo(x+T*.36,y+T*(.04+i*.11));g.stroke()}}
+function draw(now){requestAnimationFrame(draw);if(!L)return;const W=L.w*T,H=L.h*T;g.fillStyle='#0a1120';g.fillRect(0,0,W,H);
+ for(let p=0;p<s.t.length;p++){const[x,y]=xy(p);tile(s.t[p],x,y,(p%L.w+Math.floor(p/L.w))%2)}
+ if(mode==='edit'&&route.length){g.strokeStyle='#ffe2a0';g.lineWidth=T*.05;g.lineCap='round';g.setLineDash([.1,T*.14]);g.lineDashOffset=-now/60;g.beginPath();for(const[f,t]of route){g.moveTo(...xy(f));g.lineTo(...xy(t))}g.stroke();g.setLineDash([]);const[x,y]=xy(route[route.length-1][1]);g.beginPath();g.arc(x,y,T*.13,0,7);g.stroke()}
+ if(mode!=='edit')for(const[d,f,t]of trail){if(d!==s.day&&mode==='run')continue;const o=(d-1)*T*.09-T*.09,[a,b]=xy(f),[c,e]=xy(t);g.strokeStyle=DAYC[(d-1)%3]+(mode==='run'?'66':'dd');g.lineWidth=T*.05;g.lineCap='round';g.beginPath();g.moveTo(a+o,b+o);g.lineTo(c+o,e+o);g.stroke()}
+ for(const p in notes){const[x,y]=xy(+p);paper(x,y,+p);arrow(x,y,notes[p],T*.17,'#7a3b2a')}
+ let[k,j]=xy(s.pos);if(anim){const q=Math.min(1,(now-anim.t)/(260/speed)),[a,b]=xy(anim.from);k=a+(k-a)*q;j=b+(j-b)*q-Math.abs(Math.sin(q*Math.PI))*T*.07}
+ const inBed=mode==='edit'||night&&s.step===0;if(mode==='won'&&anim)[k,j]=xy(anim.from);if(inBed)sleeper(k,j,now);else man(k,j,s.dir,s.key,s.oil);
+ if(turned&&mode==='run'){const u=Math.max(T*.3,Math.min(W-T*.3,k+T*.36)),v=Math.max(T*.25,j-T*.48);rr(u-T*.2,v-T*.2,T*.4,T*.4,T*.1,'#fff');arrow(u,v,turned.d,T*.1,'#b23a3a')}
+ if(mode==='edit'){g.font=`${Math.max(11,T*.17)}px Georgia`;g.textAlign='center';for(let p=0;p<L.t.length;p++){const t=LABEL[L.t[p]];if(!t)continue;const[x,y]=xy(p),w=Math.min(T*.98,g.measureText(t).width+8);rr(x-w/2,y+T*.31,w,T*.2,3,'#0a1120cc');g.fillStyle='#fff';g.fillText(t,x,y+T*.46,T*.92)}}
+ const dusk=mode==='run'?s.step/L.steps:0,lg=g.createRadialGradient(k,j,T*.5,k,j,T*(4.5-dusk*2));lg.addColorStop(0,'rgba(8,12,28,0)');lg.addColorStop(1,`rgba(8,12,28,${mode!=='run'?0:.05+dusk*.5})`);g.fillStyle=lg;g.fillRect(0,0,W,H);
+ if(night){const q=Math.min(1,(now-night)*speed/450),m=s.step===0;g.fillStyle=`rgba(5,8,18,${.8*q})`;g.fillRect(0,0,W,H);g.textAlign='center';g.fillStyle='#ffe2a0';g.font=`${Math.min(34,W/11)}px Georgia`;g.fillText(m?'Morning '+s.day:'Night falls',W/2,H/2-6);g.fillStyle='#fff';g.font=`${Math.min(17,W/21)}px Georgia`;g.fillText(m?'Your notes are still on the floor.':'Back to bed. He forgets everything.',W/2,H/2+24)}
+ if(mode==='won'){const[x,y]=xy(L.t.indexOf('L')),a=(now-won)/1400;g.save();g.globalCompositeOperation='lighter';for(const o of[0,Math.PI]){const r=W+H,q=g.createRadialGradient(x,y,0,x,y,r);q.addColorStop(0,'rgba(255,225,140,.55)');q.addColorStop(1,'rgba(255,225,140,0)');g.fillStyle=q;g.beginPath();g.moveTo(x,y);g.arc(x,y,r,a+o-.22,a+o+.22);g.fill()}g.restore()}
+ if(document.activeElement===cv&&mode!=='run'){const[x,y]=xy(cur);g.strokeStyle='#ffc861';g.lineWidth=2;g.strokeRect(x-T/2+2,y-T/2+2,T-4,T-4)}}
+cv.onclick=e=>{const r=cv.getBoundingClientRect(),p=Math.floor((e.clientY-r.top)/T)*L.w+Math.min(L.w-1,Math.floor((e.clientX-r.left)/T));audio();cur=p;tap(p)};
+cv.onkeydown=e=>{const d=['ArrowUp','ArrowRight','ArrowDown','ArrowLeft'].indexOf(e.key);if(d>=0){const p=Engine.next(L,cur,d);if(p>=0)cur=p}else if(e.key==='Enter')tap(cur);else if(e.key===' ')play();else return;e.preventDefault()};
+$('play').onclick=play;$('clear').onclick=()=>{notes={};reset();say('')};$('fast').onclick=e=>{speed=speed===1?3:1;e.target.setAttribute('aria-pressed',speed>1);e.target.textContent=speed>1?'Slower':'Faster'};
+$('snd').onclick=e=>{sound=!sound;if(master)master.gain.value=sound?2.2:0;e.target.textContent=sound?'Sound on':'Sound off';e.target.setAttribute('aria-pressed',sound)};
+addEventListener('resize',size);load(0);requestAnimationFrame(draw);</script></body></html>
